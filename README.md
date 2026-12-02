@@ -4,25 +4,25 @@
 [![rank](https://make.fun/badge/token-radar-01/7YYYB/token-radar-20261203/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/7YYYB/token-radar-20261203/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-Empirical cross-sectional valuation engine (`radar-ridge-v2`) and offline airdrop research desk built for **`token-radar-01`** (`Node.js 22+` standard library only, zero external network dependencies).
+Two-model empirical valuation and launch-odds radar (`radar-dual-v3`) built for **`token-radar-01`** using `Node.js 22+` standard library only with zero network dependencies.
 
-## Key Capabilities
+## Architecture & Empirical Design
 
-- **Clean Pre-Token Universe (`191` ranked rows out of `758` protocols)**:
-  - **40 / 40 Watchlist Protocols** (`>= $50M` TVL floor, 100% coverage).
-  - **18 Clean `>= $50M` Sub-Protocols** not on the watchlist (e.g., `Sentora Curator`, `Polymarket International`, `BitFi Basis`).
-  - **133 Clean Early Discovery Protocols (`< $50M` TVL)** below the watchlist floor.
-  - **567 Audited Exclusions**: `416` protocols recording a token, `87` bridges / canonical bridges / LSTs / LRTs / restaked BTC, `42` CEXs, `11` versioned deployments, `5` wrapped/staked/exchange-named pools, and `6` sibling-tokened sub-protocols (`solv-strategies`, `gmx-solana`, `kava-mint`, `manta-cedefi`, `metalx-swap`, `flying-tulip-ftusd`).
-  - Note: DefiLlama's record indicates no recorded token; it is not proof that none exists.
+- **Strictly Disjoint 4-Lane Partition (`758` total protocols in `snapshot.json`)**:
+  - **Lane 1 — Watchlist (`40 / 40`)**: 100% coverage of all `$50M+` watchlist protocols.
+  - **Lane 2 — Early Clean (`151` protocols)**: `18` clean `>= $50M` sub-protocols + `133` clean `< $50M` early discovery protocols (`191` ranked rows total, zero overlap).
+  - **Lane 3 — Live Token Peers (`416` protocols)**: Separated tokened protocols (DefiLlama `mcap_usd`, `gecko_id`, or `symbol` recorded) used for out-of-fold calibration and nearest peer comparables.
+  - **Lane 4 — Excluded Set Aside (`151` protocols)**: Audited exclusions for bridges/LSTs/LRTs (`87`), CEXs (`42`), versioned pools (`11`), wrapped/staked/exchange products (`5`), and tokened siblings (`6`).
+  - All ranked protocols record no token in DefiLlama (never claiming proof that none exists).
 
-- **Empirical Multivariate Huber-Ridge Valuation (`lib/model.ts`)**:
-  - Fits `ln(mcap_usd) = b0 + b_tvl*ln(TVL/$50M) + b_growth*tanh(7d/50) + b_age*ln(1+ageY) + b_chains*ln(chains) + Cat_EB` directly across all `128` token-bearing peers in `snapshot.json` with Empirical-Bayes category residual shrinkage (`k = 3`) and economic sign bounds.
-  - Computes live **In-Sample (`R² = 0.3223`, `MedAPE = 76.3%`)** and **Leave-One-Out Cross-Validation (`R² = 0.1522`, `MedAPE = 84.0%`)** diagnostics vs starter baseline (`R² = 0.0178`, `MedAPE = 88.6%`).
-  - Attaches **named tokened peer comparables** (`TVL`, `MCap`, `MCap/TVL`), **Bear/Base/Bull IQR bands**, **Est. Community Airdrop Pool**, **Yield per `$10,000` TVL**, and **Early Discovery Score (0–100)** to every row.
+- **Two Held-Out Validated Models (`lib/model.ts`) — No Hardcoded Overrides**:
+  - **Model A — Conditional Launch Value (`E[FDV | token]`)**: Huber-Ridge log-linear fit on `128` priced peers (`ln(TVL / $50M)` kept: **5-Fold Blind CV `3.564x`** and **Chronological Walk-Forward `3.096x`**, vs Starter `5.112x` CV / `5.311x` WF). Extra terms (`Category EB`, `7d Flow`, `Age`, `Multi-Chain`) and the `Placebo Noise (slug hash)` control failed double held-out gating and were dropped automatically.
+  - **Model B — Token Launch Odds (`P(token launches)`)**: Logistic Ridge fit across `431` clean protocols (`240` clean TGE / `191` pre-token) keeping `Age`, `Category EB Log-Odds (k = 6)`, `TVL`, and `7d Flow` (**5F Brier `0.2042`, AUC `0.729`** vs `0.2480` base; **WF Brier `0.1897`, AUC `0.741`** vs `0.2924` base), dropping `Multi-Chain` (`WF Brier 0.1908`) and beating `Placebo Noise` (`5F Brier 0.2051`).
+  - **Expected Implied Value (`implied_value_usd`)**: Strictly non-increasing `Cond_FDV × Launch_Odds` across ranks `1..191`.
 
-- **Authentic Category Playbooks & Offline Dashboard (`dashboard/`)**:
-  - Generates **5 concrete, domain-authentic DeFi steps** per protocol using authentic active execution chains, explicit gas/capital/time budgets, and quantitative risk guardrails — verified 100% identical between `board.json` and `dashboard/app.js`.
-  - Renders `1440x900` views via `?view=board`, `?view=detail&slug=...`, `?view=filtered&scope=early&sort=growth`, and `?view=model`, keeping `dashboard/` under `58 KB` (`100%` uncut in `dossier.json`).
+- **Net-of-Cost Farming Verdicts & 9-Step Playbooks (`dashboard/`)**:
+  - Computes net farming EV after authentic execution-chain gas (`Ink`/`Base`/`Arbitrum`/`Solana`/Ethereum mainnet) and `4.5%` APR capital opportunity cost (**`26 STRONG FARM` >= `$40/hr`**, **`83 SELECTIVE` > `$0`**, **`82 SKIP` <= `$0`**) with deterministic 9-step chronological execution tables (`Day 0` through `TGE`).
+  - Runtime self-check in `dashboard/app.js` independently verifies 4-lane disjoint sum (`758/758`), `recomputeRow()` parity (`0/191` mismatch), and monotone ranking (`58,992 B` total `dashboard/` source — 100% uncut in `dossier.json`).
 
 ## Running Locally
 

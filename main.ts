@@ -93,7 +93,7 @@ function main(): void {
 
   if (previewOnly) {
     process.stdout.write(
-      `Preview ready in ${outputDir}: ${board.length} rows (${radar.audit.watchlist_count} watchlist, ${radar.audit.early_pre_token_count} early)\n`,
+      `Preview ready in ${outputDir}: ${board.length} rows (${radar.audit.watchlist_count} watchlist, ${radar.audit.early_clean_count} early clean [${radar.audit.early_below_floor_count} <$50M])\n`,
     );
     return;
   }
@@ -120,7 +120,7 @@ function main(): void {
   writeFileSync(join(outputDir, 'dossier.json'), dossierBytes);
 
   process.stdout.write(
-    `token-radar: ${radar.audit.total_protocols} protocols -> ${board.length} ranked (${radar.audit.watchlist_count} watchlist, ${radar.audit.sub_protocol_large_count} large sub-protocols, ${radar.audit.early_pre_token_count} early <$50M, ${radar.audit.excluded_total} excluded)\n` +
+    `token-radar: ${radar.audit.total_protocols} protocols -> ${board.length} ranked (${radar.audit.watchlist_count} watchlist, ${radar.audit.early_above_floor_count} large early, ${radar.audit.early_below_floor_count} early <$50M, ${radar.audit.live_token_count} live, ${radar.audit.excluded_set_aside_count} set aside)\n` +
       `token-radar: staged ${dashFiles.length} dashboard files, ${shots.length} screenshots, dossier ${dossierBytes.byteLength} bytes -> ${outputDir}\n`,
   );
 }
