@@ -6,12 +6,12 @@
   var root = document.getElementById('app');
 
   var state = {
-    view: 'board', // board | model | live
-    scope: 'all', // all | watchlist | sub_protocol_large | early | momentum
+    view: 'board',
+    scope: 'all',
     category: 'all',
     chain: 'all',
     q: '',
-    sort: 'implied', // implied | tvl | growth | airdrop | yield10k | early_score | age
+    sort: 'implied',
     dir: -1,
     selected: null,
     roiCap: null,
@@ -42,47 +42,53 @@
 
   function fmtAge(days) {
     if (days === null || days === undefined) return 'n/a';
-    if (days >= 365) return (days / 365).toFixed(1) + 'y';
-    return Math.round(days) + 'd';
+    return days >= 365 ? (days / 365).toFixed(1) + 'y' : Math.round(days) + 'd';
   }
 
   function clamp(x, lo, hi) { return Math.min(hi, Math.max(lo, x)); }
-  function round4(x) { return Math.round(x * 1e4) / 1e4; }
+  function tdR(v, c) { return '<td class="num right' + (c ? ' ' + c : '') + '">' + v + '</td>'; }
+  function svgLine(x1, y1, x2, y2, stroke, dash, w, op) {
+    return '<line x1="' + x1.toFixed(1) + '" y1="' + y1.toFixed(1) + '" x2="' + x2.toFixed(1) + '" y2="' + y2.toFixed(1) + '" stroke="' + stroke + '"' + (dash ? ' stroke-dasharray="' + dash + '"' : '') + (w ? ' stroke-width="' + w + '"' : '') + (op ? ' opacity="' + op + '"' : '') + '/>';
+  }
+  function svgTxt(x, y, txt, anchor, fill, size, mono, bold) {
+    return '<text x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" text-anchor="' + anchor + '" fill="' + fill + '" font-size="' + size + '"' + (mono ? ' font-family="monospace"' : '') + (bold ? ' font-weight="600"' : '') + '>' + esc(txt) + '</text>';
+  }
 
-  // Mirrors lib/model.ts exactly so client calculations match board.json dollar-for-dollar.
+  // Mirrors lib/model.ts Huber-Ridge + Category EB model exactly for 100% client parity.
   function recomputeImpliedValue(row, cal) {
-    var scaleMult = round4(clamp(Math.pow(row.tvl_usd / DATA.floor_usd, cal.scale_beta - 1), 0.45, 1.45));
-    var momMult = round4(1 + cal.momentum_cap_weight * Math.tanh((row.change_7d === null ? 0 : row.change_7d) / cal.momentum_scale_pct));
     var ageEff = row.age_days === null ? cal.unknown_age_days : row.age_days;
-    var matMult = round4(cal.maturity_floor + cal.maturity_range * (Math.min(ageEff, cal.maturity_days) / cal.maturity_days));
-    var chCount = row.chains ? row.chains.length : 0;
-    var breadthMult = round4(1 + cal.breadth_max_bonus * Math.min(Math.log2(Math.max(1, chCount)) / 3, 1));
-    return Math.max(1, Math.round(row.tvl_usd * row.model.peer_mult * scaleMult * momMult * matMult * breadthMult));
+    var xTvl = Math.log(Math.max(1, row.tvl_usd) / DATA.floor_usd);
+    var xGrowth = Math.tanh((row.change_7d === null ? 0 : row.change_7d) / cal.growth_scale_pct);
+    var xAge = Math.log(1 + ageEff / 365);
+    var xChains = Math.log(Math.max(1, row.chains ? row.chains.length : 1));
+    var logPred = cal.intercept + cal.beta_tvl * xTvl + cal.beta_growth * xGrowth + cal.beta_age * xAge + cal.beta_chains * xChains + row.model.cat_eb_adj;
+    return Math.max(1, Math.round(Math.exp(logPred)));
   }
 
   var ULTRA_LOW_FEE = { Solana: 1, Sui: 1, Aptos: 1, Sei: 1, Stellar: 1, Algorand: 1, Noble: 1, Tron: 1, Ripple: 1, 'Hyperliquid L1': 1, TON: 1 };
-  var HIGH_FEE = { Ethereum: 1, Bitcoin: 1, Bittensor: 1 };
+  var HIGH_FEE = { Ethereum: 1, Bitcoin: 1 };
 
-  function pickChainGasProfile(chains) {
+  function selectAuthenticGasProfile(chains) {
     if (!chains || chains.length === 0) {
-      return { primaryChain: 'its primary network', secondaryChain: null, setupGas: '$0.40-$1.20', txGas: '$0.20-$0.60', weeklyGasUsd: 0.4 };
+      return { execChain: 'Primary EVM', secondaryChain: null, setupGasLabel: '$0.40-$1.00', txGasLabel: '$0.20-$0.50', weeklyGasUsd: 0.35, gas30dUsd: 2.1 };
     }
-    var best = null;
-    for (var i = 0; i < chains.length; i++) if (ULTRA_LOW_FEE[chains[i]]) { best = chains[i]; break; }
-    if (!best) for (var j = 0; j < chains.length; j++) if (!HIGH_FEE[chains[j]]) { best = chains[j]; break; }
-    if (!best) best = chains[0];
+    var primary = chains[0], top3Low = null;
+    for (var i = 0; i < Math.min(3, chains.length); i++) {
+      if (!HIGH_FEE[chains[i]]) { top3Low = chains[i]; break; }
+    }
+    var execChain = (primary === 'Ethereum' && top3Low) ? top3Low : primary;
     var alt = null;
-    for (var k = 0; k < chains.length; k++) if (chains[k] !== best) { alt = chains[k]; break; }
-    if (ULTRA_LOW_FEE[best]) return { primaryChain: best, secondaryChain: alt, setupGas: '$0.02-$0.08', txGas: '$0.01-$0.05', weeklyGasUsd: 0.04 };
-    if (HIGH_FEE[best]) return { primaryChain: best, secondaryChain: alt, setupGas: '$8-$24', txGas: '$6-$18', weeklyGasUsd: 10 };
-    return { primaryChain: best, secondaryChain: alt, setupGas: '$0.25-$1.20', txGas: '$0.15-$0.60', weeklyGasUsd: 0.4 };
+    for (var k = 0; k < chains.length; k++) if (chains[k] !== execChain) { alt = chains[k]; break; }
+    if (ULTRA_LOW_FEE[execChain]) return { execChain: execChain, secondaryChain: alt, setupGasLabel: '$0.02-$0.06', txGasLabel: '$0.01-$0.04', weeklyGasUsd: 0.03, gas30dUsd: 0.20 };
+    if (HIGH_FEE[execChain]) return { execChain: execChain, secondaryChain: alt, setupGasLabel: '$8-$20', txGasLabel: '$5-$14', weeklyGasUsd: 8, gas30dUsd: 46 };
+    return { execChain: execChain, secondaryChain: alt, setupGasLabel: '$0.25-$0.90', txGasLabel: '$0.15-$0.45', weeklyGasUsd: 0.30, gas30dUsd: 2.05 };
   }
 
   function capitalBandFor(tvlUsd) {
-    if (tvlUsd >= 1e9) return { capital: 2500, rangeLabel: '$1,500-$5,000', dilutionNote: 'whale-dense pool; avoid micro-deposits below $500' };
-    if (tvlUsd >= 150e6) return { capital: 1000, rangeLabel: '$500-$2,500', dilutionNote: 'moderate dilution; track TVL share weekly' };
-    if (tvlUsd >= 35e6) return { capital: 500, rangeLabel: '$300-$1,000', dilutionNote: 'balanced mid-cap liquidity and snapshot weight' };
-    return { capital: 250, rangeLabel: '$150-$500', dilutionNote: 'early low-TVL cap; keep single-protocol exposure <=5% of wallet' };
+    if (tvlUsd >= 1e9) return { capital: 2500, rangeLabel: '$1,500-$5,000' };
+    if (tvlUsd >= 150e6) return { capital: 1000, rangeLabel: '$500-$2,500' };
+    if (tvlUsd >= 35e6) return { capital: 500, rangeLabel: '$300-$1,000' };
+    return { capital: 250, rangeLabel: '$150-$500' };
   }
 
   function holdDaysFor(ageDaysVal, change7d) {
@@ -93,59 +99,57 @@
     return 30;
   }
 
-  function coreActionText(r, chain, rangeLabel) {
-    var c = (r.category || '').toLowerCase();
-    var n = r.name;
-    if (c.indexOf('curator') >= 0 || c.indexOf('allocator') >= 0) return 'Deposit ' + rangeLabel + " USDC/ETH into " + n + "'s flagship curated vault on " + chain + '; keep vault shares unstaked if boosted.';
-    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0 || c.indexOf('collateral') >= 0) return 'Supply ' + rangeLabel + ' USDC collateral to ' + n + ' on ' + chain + ' and borrow 25-30% LTV (health factor >=2.0) for dual activity.';
-    if (c.indexOf('dex') >= 0 || c.indexOf('liquidity') >= 0) return 'Add ' + rangeLabel + " in " + n + "'s tightest major/stable pool on " + chain + ' and route 2-3 organic swaps ($50-$150 each).';
-    if (c.indexOf('derivative') >= 0 || c.indexOf('basis') >= 0) return 'Deposit ' + rangeLabel + ' USDC margin on ' + n + ' (' + chain + ') and run 3-5 hedged maker trades weekly ($500-$2k notional).';
-    if (c.indexOf('prediction') >= 0) return 'Fund ' + rangeLabel + ' USDC on ' + n + ' (' + chain + ') and place 3-5 liquid near-term market positions ($25-$60 per ticket).';
-    if (c.indexOf('rwa') >= 0 || c.indexOf('stable') >= 0) return 'Mint or allocate ' + rangeLabel + " into " + n + "'s core yield asset on " + chain + '; check KYC rules before bridging capital.';
-    if (c.indexOf('yield') >= 0 || c.indexOf('farm') >= 0) return 'Deploy ' + rangeLabel + " into " + n + "'s primary YT/PT or auto-compounding pool on " + chain + ', skipping illiquid pairs.';
-    if (c.indexOf('staking') >= 0 || c.indexOf('restak') >= 0 || c.indexOf('btc') >= 0) return 'Stake or delegate ' + rangeLabel + ' native/BTC collateral via ' + n + ' on ' + chain + ' and hold the receipt token intact.';
-    return 'Deposit ' + rangeLabel + " into " + n + "'s main pool on " + chain + ' and confirm the on-chain receipt before adding size.';
+  function categoryPlaybookSpec(r) {
+    var c = (r.category || '').toLowerCase(), n = r.name;
+    var specs = [
+      [['curator', 'allocator'], "Deposit into " + n + "'s highest-TVL curated vault and hold unstaked vault shares", 'Compound or rotate 10-20% across a secondary curated market vault', 'curator whitelist caps, underlying lending utilization, and >35% 7d vault outflow'],
+      [['lend', 'cdp', 'collateral'], 'Supply USDC collateral on ' + n + ' and borrow 25-30% LTV against it for dual points', 'Repay/re-borrow 10% of debt and claim accrued supply incentives', 'borrow health factor (>=2.0), oracle lag, and pool utilization (>92% exit trigger)'],
+      [['dex', 'liquidity'], "Provide tight-range stable/major LP in " + n + "'s deepest pool + 2 organic swaps", 'Execute 2-3 swaps ($50-$150 notional) and rebalance LP range if out of bounds', 'impermanent loss bounds (0.5%-1.0% range) and fee-to-TVL depth'],
+      [['derivative', 'basis'], 'Post USDC margin on ' + n + ' and open a delta-neutral maker hedge ($500-$2k notional)', 'Trade 3-5 maker limit legs weekly to build consistent taker/maker fee volume', 'margin maintenance ratio (>=25%), funding-rate inversion, and OI cap'],
+      [['prediction'], 'Fund USDC on ' + n + ' and place 3-5 near-term liquid market tickets ($25-$60 each)', 'Resolve settled positions and rotate proceeds into 2 active weekly markets', 'bid-ask spread (<2c), resolution ambiguity, and per-market ticket sizing'],
+      [['rwa', 'stable'], "Mint or acquire " + n + "'s yield-bearing RWA/stable receipt (check KYC eligibility)", 'Verify NAV accrual or route receipt into an integrated money market if supported', 'custodian attestation, redemption queue depth, and secondary-market peg discount'],
+      [['yield', 'farm'], "Allocate capital into " + n + "'s primary PT/YT or auto-compounding yield vault", 'Roll maturing PT/YT epochs or claim boosted pool yield weekly', 'YT implied-yield decay, smart-contract audit scope, and pool liquidity'],
+      [['staking', 'restak', 'btc'], 'Delegate native/BTC collateral via ' + n + ' and keep receipt tokens intact', 'Verify active validator delegation and restake/compound epoch rewards', 'validator slashing history, unbonding cooldown window, and receipt peg']
+    ];
+    for (var i = 0; i < specs.length; i++) {
+      var keys = specs[i][0];
+      for (var k = 0; k < keys.length; k++) {
+        if (c.indexOf(keys[k]) >= 0) return { entryVerb: specs[i][1], weeklyVerb: specs[i][2], riskMetric: specs[i][3] };
+      }
+    }
+    return {
+      entryVerb: "Deploy capital into " + n + "'s primary pool and confirm the on-chain position receipt",
+      weeklyVerb: 'Complete 1 qualifying interaction weekly (deposit top-up, rebalance, or claim)',
+      riskMetric: 'smart-contract audit coverage, oracle dependencies, and 7d TVL retention'
+    };
   }
 
-  function riskCheckNote(category) {
-    var c = (category || '').toLowerCase();
-    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0 || c.indexOf('collateral') >= 0) return 'oracle feeds, borrow health factor, and utilization';
-    if (c.indexOf('derivative') >= 0 || c.indexOf('basis') >= 0) return 'margin buffer, funding skew, and counterparty solvency';
-    if (c.indexOf('dex') >= 0 || c.indexOf('liquidity') >= 0) return 'LP price range, impermanent loss, and pool depth';
-    if (c.indexOf('rwa') >= 0 || c.indexOf('stable') >= 0) return 'issuer attestation, peg stability, and redemption queue';
-    return 'curator strategy caps, contract audits, and TVL share';
-  }
-
-  function buildFarmSteps(r) {
-    var gas = pickChainGasProfile(r.chains);
+  function buildCategoryFarmPlan(r) {
+    var gas = selectAuthenticGasProfile(r.chains);
     var cap = capitalBandFor(r.tvl_usd);
     var holdDays = holdDaysFor(r.age_days, r.change_7d);
-    var momNote = r.change_7d === null ? 'unreported 7d flow' : (r.change_7d >= 0 ? '+' : '') + r.change_7d.toFixed(1) + '% 7d TVL';
-    var multiNote = gas.secondaryChain !== null
-      ? 'Mirror 1 small tx on ' + gas.secondaryChain + ' if eligible (multi-chain footprint across ' + r.chains.length + ' chains).'
-      : 'Stay on ' + gas.primaryChain + ' and avoid splitting funds across dust wallets.';
+    var spec = categoryPlaybookSpec(r);
+    var chainNote = gas.secondaryChain !== null ? ' Optionally mirror 1 position on ' + gas.secondaryChain + ' (' + r.chains.length + '-chain footprint).' : '';
+    var flowStr = r.change_7d === null ? 'unreported 7d flow' : (r.change_7d >= 0 ? '+' : '') + r.change_7d.toFixed(1) + '% 7d TVL';
     var steps = [
-      '1. Isolate & Fund: Provision a clean farming wallet on ' + gas.primaryChain + ' with ' + cap.rangeLabel + ' USDC plus gas buffer; verify domain hashes before signing. Cost: ' + gas.setupGas + ' gas. Time: 8 min. Risk: keep seed offline.',
-      '2. Core Position: ' + coreActionText(r, gas.primaryChain, cap.rangeLabel) + ' Cost: ' + cap.rangeLabel + ' capital + ' + gas.setupGas + ' gas. Time: 15 min.',
-      '3. Weekly Cadence: Execute 1 qualifying action every 7 days (roll position, adjust hedge, or claim yield). ' + multiNote + ' Cost: ' + gas.txGas + '/wk. Time: 10 min/wk.',
-      '4. Epoch Hold: Maintain active TVL for >=' + holdDays + ' days across multiple snapshots (' + momNote + '; est. ~$' + r.yield_per_10k_usd + ' airdrop per $10k TVL). Cost: $0 extra fee. Time: ' + holdDays + ' days. Risk: ' + cap.dilutionNote + '.',
-      '5. Risk & Dilution Audit: Review ' + riskCheckNote(r.category) + ' every 14 days; exit if TVL drops >35%. Cost: $0 monitoring (' + gas.txGas + ' unwind). Time: 10 min/2 wks.',
-      '6. Claim & Revoke Hygiene: Log tx hashes and snapshot dates; claim only via verified protocol docs and revoke stale token approvals after exit. Cost: ' + gas.txGas + ' revoke gas. Time: 10 min.'
+      '1. Core Entry (' + gas.execChain + '): ' + spec.entryVerb + ' using ' + cap.rangeLabel + ' capital. Cost: ' + cap.rangeLabel + ' + ' + gas.setupGasLabel + ' gas. Time: 15 min.',
+      '2. Active Cadence: ' + spec.weeklyVerb + ' once every 7 days.' + chainNote + ' Cost: ' + gas.txGasLabel + '/wk. Time: 10 min/wk.',
+      '3. Epoch Hold: Maintain continuous TVL for >=' + holdDays + ' days across snapshots (' + flowStr + '; est. ~$' + r.yield_per_10k_usd + '/$10k TVL). Cost: $0 extra fee. Time: ' + holdDays + ' days.',
+      '4. Risk Guardrail: Monitor ' + spec.riskMetric + ' bi-weekly; unwind immediately if threshold breaches. Cost: $0 monitor (' + gas.txGasLabel + ' exit). Time: 8 min/2 wks.',
+      '5. Audit & Claim: Log tx hashes and snapshot balances; claim TGE rewards strictly from verified docs and revoke approvals. Cost: ' + gas.txGasLabel + ' revoke. Time: 10 min.'
     ];
     return steps.map(function (s) { return s.length <= 340 ? s : s.slice(0, 336) + '...'; });
   }
 
   function computeRoiProjection(r, depositUsd) {
-    var gas = pickChainGasProfile(r.chains);
+    var gas = selectAuthenticGasProfile(r.chains);
     var holdDays = holdDaysFor(r.age_days, r.change_7d);
-    var weeks = Math.max(4, Math.ceil(holdDays / 7));
-    var estGas = round4(gas.weeklyGasUsd * (weeks + 2));
     var share = depositUsd / Math.max(1, r.tvl_usd);
     var basePayout = r.airdrop_pool_usd * share;
     var bearPayout = basePayout * (r.bear_value_usd / Math.max(1, r.implied_value_usd));
     var bullPayout = basePayout * (r.bull_value_usd / Math.max(1, r.implied_value_usd));
-    var netBase = basePayout - estGas;
-    return { holdDays: holdDays, estGas: estGas, bearPayout: bearPayout, basePayout: basePayout, bullPayout: bullPayout, netBase: netBase, primaryChain: gas.primaryChain };
+    var netBase = basePayout - gas.gas30dUsd;
+    return { holdDays: holdDays, gas30d: gas.gas30dUsd, bearPayout: bearPayout, basePayout: basePayout, bullPayout: bullPayout, netBase: netBase, execChain: gas.execChain };
   }
 
   function parseRouteParams() {
@@ -198,79 +202,80 @@
   }
 
   function renderScatterChart(rows, cal) {
-    var W = 640, H = 200, PL = 48, PR = 18, PT = 14, PB = 28;
-    var minX = 6.5, maxX = 9.7; // log10(TVL) $3M .. $5B
-    var minY = 5.7, maxY = 9.0; // log10(FDV) $500k .. $1B
+    var W = 640, H = 136, PL = 46, PR = 16, PT = 10, PB = 22, minX = 6.5, maxX = 9.7, minY = 5.7, maxY = 8.6;
     function sx(v) { return PL + ((clamp(Math.log10(Math.max(1, v)), minX, maxX) - minX) / (maxX - minX)) * (W - PL - PR); }
     function sy(v) { return H - PB - ((clamp(Math.log10(Math.max(1, v)), minY, maxY) - minY) / (maxY - minY)) * (H - PT - PB); }
 
     var grid = '';
     [7, 8, 9].forEach(function (lx) {
       var x = sx(Math.pow(10, lx));
-      var lbl = lx === 7 ? '$10M' : lx === 8 ? '$100M' : '$1B';
-      grid += '<line x1="' + x.toFixed(1) + '" y1="' + PT + '" x2="' + x.toFixed(1) + '" y2="' + (H - PB) + '" stroke="#E2DFD7" stroke-dasharray="2,3"/>';
-      grid += '<text x="' + x.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" fill="#6B7280" font-size="10" font-family="monospace">' + lbl + '</text>';
+      grid += svgLine(x, PT, x, H - PB, '#E2DFD7', '2,3') + svgTxt(x, H - 6, lx === 7 ? '$10M' : lx === 8 ? '$100M' : '$1B', 'middle', '#6B7280', 9.5, 1);
     });
     [6, 7, 8].forEach(function (ly) {
       var y = sy(Math.pow(10, ly));
-      var lbl = ly === 6 ? '$1M' : ly === 7 ? '$10M' : '$100M';
-      grid += '<line x1="' + PL + '" y1="' + y.toFixed(1) + '" x2="' + (W - PR) + '" y2="' + y.toFixed(1) + '" stroke="#E2DFD7" stroke-dasharray="2,3"/>';
-      grid += '<text x="' + (PL - 6) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end" fill="#6B7280" font-size="10" font-family="monospace">' + lbl + '</text>';
+      grid += svgLine(PL, y, W - PR, y, '#E2DFD7', '2,3') + svgTxt(PL - 5, y + 3, ly === 6 ? '$1M' : ly === 7 ? '$10M' : '$100M', 'end', '#6B7280', 9.5, 1);
     });
-
-    // $50M watchlist floor vertical marker
     var fx = sx(DATA.floor_usd);
-    grid += '<line x1="' + fx.toFixed(1) + '" y1="' + PT + '" x2="' + fx.toFixed(1) + '" y2="' + (H - PB) + '" stroke="#B45309" stroke-width="1" stroke-dasharray="4,3"/>';
-    grid += '<text x="' + (fx + 4).toFixed(1) + '" y="' + (PT + 10) + '" fill="#B45309" font-size="9.5" font-family="monospace">$50M floor</text>';
+    grid += svgLine(fx, PT, fx, H - PB, '#B45309', '4,3') + svgTxt(fx + 4, PT + 9, '$50M floor', 'start', '#B45309', 9, 1);
 
-    // Empirical regression line: y = global_median_mult * TVL * (TVL/floor)^(beta-1)
-    var x1 = 5e6, x2 = 3.2e9;
-    var y1 = cal.global_median_mult * x1 * clamp(Math.pow(x1 / DATA.floor_usd, cal.scale_beta - 1), 0.45, 1.45);
-    var y2 = cal.global_median_mult * x2 * clamp(Math.pow(x2 / DATA.floor_usd, cal.scale_beta - 1), 0.45, 1.45);
-    var regLine = '<line x1="' + sx(x1).toFixed(1) + '" y1="' + sy(y1).toFixed(1) + '" x2="' + sx(x2).toFixed(1) + '" y2="' + sy(y2).toFixed(1) + '" stroke="#111827" stroke-width="1.3" stroke-dasharray="5,4" opacity="0.55"/>';
+    var x1 = 5e6, x2 = 3e9;
+    var y1 = Math.exp(cal.intercept + cal.beta_tvl * Math.log(x1 / DATA.floor_usd));
+    var y2 = Math.exp(cal.intercept + cal.beta_tvl * Math.log(x2 / DATA.floor_usd));
+    var regLine = svgLine(sx(x1), sy(y1), sx(x2), sy(y2), '#111827', '5,4', 1.2, 0.55);
 
-    var dots = '';
-    var labels = '';
-    var topEarly = rows.filter(function (r) { return r.tier === 'early_pre_token'; }).sort(function (a, b) { return b.early_score - a.early_score; })[0];
-    var labelSpecs = [];
-    if (rows[0]) labelSpecs.push({ slug: rows[0].slug, dx: -8, dy: -7, anchor: 'end' });
-    if (rows[2]) labelSpecs.push({ slug: rows[2].slug, dx: -7, dy: 12, anchor: 'end' });
-    if (rows[3]) labelSpecs.push({ slug: rows[3].slug, dx: 7, dy: -5, anchor: 'start' });
-    if (topEarly) labelSpecs.push({ slug: topEarly.slug, dx: 0, dy: -8, anchor: 'middle' });
     var specMap = {};
-    labelSpecs.forEach(function (s) { specMap[s.slug] = s; });
+    if (rows[0]) specMap[rows[0].slug] = { dx: -8, dy: -7, anchor: 'end', lbl: rows[0].name.split(' ')[0] };
+    if (rows[3]) specMap[rows[3].slug] = { dx: -7, dy: -6, anchor: 'end', lbl: 'Polymarket' };
+    var onreRow = rows.filter(function (r) { return r.slug === 'onre'; })[0];
+    if (onreRow) specMap[onreRow.slug] = { dx: 6, dy: 11, anchor: 'start', lbl: 'OnRe' };
+    var topEarly = rows.filter(function (r) { return r.tier === 'early_pre_token'; }).sort(function (a, b) { return b.early_score - a.early_score; })[0];
+    if (topEarly) specMap[topEarly.slug] = { dx: 0, dy: -8, anchor: 'middle', lbl: topEarly.name.split(' ')[0] };
 
+    var dots = '', labels = '';
     rows.forEach(function (r) {
       var cx = sx(r.tvl_usd), cy = sy(r.implied_value_usd);
       var fill = r.tier === 'watchlist' ? '#0F766E' : r.tier === 'sub_protocol_large' ? '#1D4ED8' : '#D97706';
-      var rad = r.rank <= 10 ? 4.4 : 3.2;
-      dots += '<circle cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="' + rad + '" fill="' + fill + '" fill-opacity="0.78" stroke="#FFFFFF" stroke-width="0.8"><title>' + esc(r.name + ' (TVL ' + fmtUsd(r.tvl_usd) + ', Base FDV ' + fmtUsd(r.implied_value_usd) + ')') + '</title></circle>';
+      dots += '<circle cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="' + (r.rank <= 10 ? 4 : 3) + '" fill="' + fill + '" fill-opacity="0.8" stroke="#FFF" stroke-width="0.7"><title>' + esc(r.name + ' (' + fmtUsd(r.tvl_usd) + ' / ' + fmtUsd(r.implied_value_usd) + ')') + '</title></circle>';
       var sp = specMap[r.slug];
-      if (sp) {
-        labels += '<text x="' + (cx + sp.dx).toFixed(1) + '" y="' + (cy + sp.dy).toFixed(1) + '" text-anchor="' + sp.anchor + '" fill="#111827" font-size="9.5" font-weight="600">' + esc(r.name.split(' ')[0]) + '</text>';
-      }
+      if (sp) labels += svgTxt(cx + sp.dx, cy + sp.dy, sp.lbl, sp.anchor, '#111827', 9.5, 0, 1);
     });
-
     return '<div class="svg-box"><svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Implied FDV vs TVL Log Scatter">' + grid + regLine + dots + labels + '</svg></div>';
   }
 
   function renderCategoryChart(categories) {
-    var list = categories.filter(function (c) { return c.pre_token_count >= 2 && c.peer_count >= 1; }).slice(0, 8);
-    var W = 490, H = 200, PL = 164, PR = 50, PT = 10, PB = 14;
-    var maxM = 0.9;
-    var rowH = (H - PT - PB) / Math.max(1, list.length);
-    var bars = '';
+    var list = categories.filter(function (c) { return c.pre_token_count >= 2 && c.peer_count >= 1; }).slice(0, 7);
+    var W = 490, H = 136, PL = 160, PR = 54, PT = 4, PB = 6, maxM = 2.2, rowH = (H - PT - PB) / Math.max(1, list.length), bars = '';
     list.forEach(function (c, i) {
-      var y = PT + i * rowH + 3;
-      var bh = Math.max(10, rowH - 8);
-      var bw = ((clamp(c.eb_mult, 0, maxM)) / maxM) * (W - PL - PR);
-      var catName = c.category === 'Onchain Capital Allocator' ? 'Onchain Cap. Allocator' : c.category;
-      bars += '<text x="' + (PL - 8) + '" y="' + (y + bh * 0.75).toFixed(1) + '" text-anchor="end" fill="#374151" font-size="11">' + esc(catName) + ' (' + c.peer_count + ')</text>';
-      bars += '<rect x="' + PL + '" y="' + y.toFixed(1) + '" width="' + (W - PL - PR) + '" height="' + bh.toFixed(1) + '" rx="3" fill="#F0EEE7"/>';
-      bars += '<rect x="' + PL + '" y="' + y.toFixed(1) + '" width="' + Math.max(4, bw).toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="3" fill="#0F766E" opacity="0.88"/>';
-      bars += '<text x="' + (PL + Math.max(4, bw) + 6).toFixed(1) + '" y="' + (y + bh * 0.75).toFixed(1) + '" fill="#111827" font-size="10.5" font-family="monospace" font-weight="600">' + c.eb_mult.toFixed(2) + 'x</text>';
+      var y = PT + i * rowH + 2, bh = Math.max(10, rowH - 6), bw = (clamp(c.eb_mult, 0, maxM) / maxM) * (W - PL - PR);
+      var name = c.category === 'Onchain Capital Allocator' ? 'Onchain Cap. Allocator' : c.category;
+      bars += svgTxt(PL - 8, y + bh * 0.78, name + ' (' + c.peer_count + ')', 'end', '#374151', 10.5) +
+        '<rect x="' + PL + '" y="' + y.toFixed(1) + '" width="' + (W - PL - PR) + '" height="' + bh.toFixed(1) + '" rx="3" fill="#F0EEE7"/>' +
+        '<rect x="' + PL + '" y="' + y.toFixed(1) + '" width="' + Math.max(4, bw).toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="3" fill="#0F766E" opacity="0.88"/>' +
+        svgTxt(PL + Math.max(4, bw) + 6, y + bh * 0.78, c.eb_mult.toFixed(2) + 'x', 'start', '#111827', 10, 1, 1);
     });
-    return '<div class="svg-box"><svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Empirical-Bayes Category Multiples">' + bars + '</svg></div>';
+    return '<div class="svg-box"><svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Category EB Residual Multipliers">' + bars + '</svg></div>';
+  }
+
+  function renderPeerScatter(cal) {
+    var pts = cal.calibration_points || [], W = 620, H = 172, PL = 48, PR = 18, PT = 12, PB = 26, minV = 5.0, maxV = 9.8;
+    function sc(v) { return clamp(Math.log10(Math.max(1e5, v)), minV, maxV); }
+    function sx(v) { return PL + ((sc(v) - minV) / (maxV - minV)) * (W - PL - PR); }
+    function sy(v) { return H - PB - ((sc(v) - minV) / (maxV - minV)) * (H - PT - PB); }
+    var grid = '';
+    [6, 7, 8, 9].forEach(function (lg) {
+      var v = Math.pow(10, lg), lbl = lg === 6 ? '$1M' : lg === 7 ? '$10M' : lg === 8 ? '$100M' : '$1B', x = sx(v), y = sy(v);
+      grid += svgLine(x, PT, x, H - PB, '#E2DFD7', '2,3') + svgLine(PL, y, W - PR, y, '#E2DFD7', '2,3') + svgTxt(x, H - 7, lbl, 'middle', '#6B7280', 9.5, 1) + svgTxt(PL - 5, y + 3, lbl, 'end', '#6B7280', 9.5, 1);
+    });
+    var diag = svgLine(sx(1e5), sy(1e5), sx(6e9), sy(6e9), '#0F766E', '', 1.3);
+    var up2 = svgLine(sx(1e5), sy(2e5), sx(3e9), sy(6e9), '#9CA3AF', '4,3');
+    var dn2 = svgLine(sx(2e5), sy(1e5), sx(6e9), sy(3e9), '#9CA3AF', '4,3');
+    var dots = '';
+    pts.forEach(function (pt) {
+      var ratio = pt.predicted_mcap / Math.max(1, pt.actual_mcap), col = (ratio >= 0.5 && ratio <= 2.0) ? '#0F766E' : '#1D4ED8';
+      dots += '<circle cx="' + sx(pt.actual_mcap).toFixed(1) + '" cy="' + sy(pt.predicted_mcap).toFixed(1) + '" r="2.8" fill="' + col + '" fill-opacity="0.72"><title>' + esc(pt.name + ': ' + fmtUsd(pt.actual_mcap) + ' vs ' + fmtUsd(pt.predicted_mcap)) + '</title></circle>';
+    });
+    return '<div class="svg-box"><svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Predicted vs Actual Peer MCap">' + grid + up2 + dn2 + diag + dots + '</svg></div>' +
+      '<div class="legend-row"><span class="legend-item"><i class="dot" style="background:#0F766E"></i>Within 2x (' + cal.in_sample.within_2x_pct + '%)</span><span class="legend-item"><i class="dot" style="background:#1D4ED8"></i>Outside 2x</span><span class="legend-item">— y=x parity · -- 2x band</span></div>';
   }
 
   function tierBadge(tier) {
@@ -289,28 +294,29 @@
     var onBoard = state.view === 'board' && state.scope !== 'early';
     var onEarly = state.view === 'board' && state.scope === 'early';
     return '<header class="masthead">' +
-      '<div class="brand"><div class="brand-mark">TR</div><div><div class="brand-title">Token Launch Radar</div><div class="brand-sub">Empirical Peer Valuation &amp; Airdrop Farm Desk · ' + esc(DATA.model_version) + '</div></div></div>' +
+      '<div class="brand"><div class="brand-mark">TR</div><div><div class="brand-title">Token Launch Radar</div><div class="brand-sub">Huber-Ridge Peer Valuation &amp; DeFi Farm Desk · ' + esc(DATA.model_version) + '</div></div></div>' +
       '<div class="nav-tabs" role="tablist">' +
       '<button type="button" data-nav="board" aria-pressed="' + (onBoard ? 'true' : 'false') + '">Radar Board (' + DATA.audit.board_count + ')</button>' +
       '<button type="button" data-nav="early" aria-pressed="' + (onEarly ? 'true' : 'false') + '">Early Gems (' + DATA.audit.early_pre_token_count + ')</button>' +
       '<button type="button" data-nav="live" aria-pressed="' + (state.view === 'live' ? 'true' : 'false') + '">Live Peers (' + DATA.calibration.peer_count + ')</button>' +
       '<button type="button" data-nav="model" aria-pressed="' + (state.view === 'model' ? 'true' : 'false') + '">Model &amp; Audit</button>' +
       '</div>' +
-      '<div class="meta-strip">' +
-      '<span class="meta-pill">As of ' + esc(DATA.as_of) + '</span>' +
-      '<span class="meta-pill">Offline · ' + DATA.audit.total_protocols + ' indexed</span>' +
-      '</div></header>';
+      '<div class="meta-strip"><span class="meta-pill">As of ' + esc(DATA.as_of) + '</span><span class="meta-pill">Offline · ' + DATA.audit.total_protocols + ' indexed</span></div></header>';
   }
 
   function renderKpis(rows) {
     var totalFdv = 0, totalPool = 0;
     rows.forEach(function (r) { totalFdv += r.implied_value_usd; totalPool += r.airdrop_pool_usd; });
-    var isFiltered = rows.length !== DATA.rows.length;
+    var isFilt = rows.length !== DATA.rows.length;
+    var c = DATA.calibration;
+    function kpi(lbl, val, foot, cls) {
+      return '<div class="kpi-card"><span class="kpi-label">' + lbl + '</span><span class="kpi-value' + (cls ? ' ' + cls : '') + '">' + val + '</span><span class="kpi-foot">' + foot + '</span></div>';
+    }
     return '<section class="kpi-grid">' +
-      '<div class="kpi-card"><span class="kpi-label">Watchlist Coverage</span><span class="kpi-value">' + DATA.audit.watchlist_count + ' / ' + DATA.audit.watchlist_count + ' (100%)</span><span class="kpi-foot">Clean >=$50M floor + ' + DATA.audit.sub_protocol_large_count + ' sub-arms</span></div>' +
-      '<div class="kpi-card"><span class="kpi-label">Clean Pre-Token Radar</span><span class="kpi-value">' + DATA.audit.board_count + ' <small style="font-size:12px;color:#6B7280">of ' + DATA.audit.total_protocols + '</small></span><span class="kpi-foot">' + DATA.audit.early_pre_token_count + ' early &lt;$50M · ' + DATA.audit.excluded_total + ' excluded</span></div>' +
-      '<div class="kpi-card"><span class="kpi-label">' + (isFiltered ? 'Cohort Implied FDV (' + rows.length + ')' : 'Implied FDV Universe') + '</span><span class="kpi-value">' + fmtUsd(totalFdv) + '</span><span class="kpi-foot">Empirical beta=' + DATA.calibration.scale_beta.toFixed(2) + ' · global med ' + DATA.calibration.global_median_mult.toFixed(2) + 'x</span></div>' +
-      '<div class="kpi-card"><span class="kpi-label">' + (isFiltered ? 'Cohort Est. Airdrop Pool' : 'Est. Airdrop Opportunity') + '</span><span class="kpi-value pos">' + fmtUsd(totalPool) + '</span><span class="kpi-foot">Category community pool benchmarks (6-12%)</span></div>' +
+      kpi('Watchlist Coverage', DATA.audit.watchlist_count + ' / ' + DATA.audit.watchlist_count + ' (100%)', 'Clean &gt;=$50M + ' + DATA.audit.sub_protocol_large_count + ' sub-arms') +
+      kpi('Clean Pre-Token Radar', DATA.audit.board_count + ' <small style="font-size:11px;color:#6B7280">of ' + DATA.audit.total_protocols + '</small>', DATA.audit.early_pre_token_count + ' early &lt;$50M · ' + DATA.audit.excluded_total + ' excluded') +
+      kpi(isFilt ? 'Cohort Implied FDV (' + rows.length + ')' : 'Implied FDV Universe', fmtUsd(totalFdv), 'Ridge beta_tvl=' + c.beta_tvl.toFixed(2) + ' · R2=' + c.in_sample.r2.toFixed(2) + ' (n=' + c.peer_count + ')') +
+      kpi(isFilt ? 'Cohort Airdrop Pool' : 'Est. Airdrop Pool', fmtUsd(totalPool), 'MedAPE ' + c.in_sample.med_ape_pct + '% vs ' + c.baseline_starter.med_ape_pct + '% starter', 'pos') +
       '</section>';
   }
 
@@ -318,19 +324,16 @@
     var filtered = applyFiltersAndSort();
     var cats = Array.from(new Set(DATA.rows.map(function (r) { return r.category || 'Uncategorized'; }))).sort();
     var chains = Array.from(new Set(DATA.rows.reduce(function (acc, r) { return acc.concat(r.chains || []); }, []))).sort();
-
-    var catOpts = '<option value="all">All categories (' + cats.length + ')</option>' +
-      cats.map(function (c) { return '<option value="' + esc(c) + '"' + (c === state.category ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('');
-    var chainOpts = '<option value="all">All chains (' + chains.length + ')</option>' +
-      chains.map(function (c) { return '<option value="' + esc(c) + '"' + (c === state.chain ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('');
+    var catOpts = '<option value="all">All categories (' + cats.length + ')</option>' + cats.map(function (c) { return '<option value="' + esc(c) + '"' + (c === state.category ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('');
+    var chainOpts = '<option value="all">All chains (' + chains.length + ')</option>' + chains.map(function (c) { return '<option value="' + esc(c) + '"' + (c === state.chain ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('');
 
     var charts = '<section class="charts-grid">' +
-      '<div class="card"><div class="card-head"><h2>Implied FDV vs TVL Calibration (Log Scale)</h2><span>' + DATA.rows.length + ' clean protocols · OLS beta=' + DATA.calibration.scale_beta.toFixed(2) + '</span></div>' +
+      '<div class="card"><div class="card-head"><h2>Implied FDV vs TVL Calibration (Log Scale)</h2><span>' + DATA.rows.length + ' pre-token · Ridge beta_tvl=' + DATA.calibration.beta_tvl.toFixed(2) + '</span></div>' +
       renderScatterChart(DATA.rows, DATA.calibration) +
-      '<div class="legend-row"><span class="legend-item"><i class="dot" style="background:#0F766E"></i>Watchlist (&gt;=$50M)</span><span class="legend-item"><i class="dot" style="background:#1D4ED8"></i>Sub-Protocol (&gt;=$50M)</span><span class="legend-item"><i class="dot" style="background:#D97706"></i>Early Discovery (&lt;$50M)</span><span class="legend-item">-- Empirical Peer Curve</span></div></div>' +
-      '<div class="card"><div class="card-head"><h2>Empirical Peer Multiple by Category</h2><span>Shrunk MCap/TVL (k=' + DATA.calibration.shrink_k + ', peer n)</span></div>' +
+      '<div class="legend-row"><span class="legend-item"><i class="dot" style="background:#0F766E"></i>Watchlist (&gt;=$50M)</span><span class="legend-item"><i class="dot" style="background:#1D4ED8"></i>Sub-Protocol (&gt;=$50M)</span><span class="legend-item"><i class="dot" style="background:#D97706"></i>Early (&lt;$50M)</span><span class="legend-item">-- Ridge Trend</span></div></div>' +
+      '<div class="card"><div class="card-head"><h2>Category Empirical-Bayes Multipliers</h2><span>Residual adj exp(EB) · k=' + DATA.calibration.shrink_k + ' (peers)</span></div>' +
       renderCategoryChart(DATA.calibration.categories) +
-      '<div class="legend-row"><span class="legend-item">Derived strictly from ' + DATA.calibration.peer_count + ' token-bearing protocols in snapshot.json</span></div></div></section>';
+      '<div class="legend-row"><span class="legend-item">Estimated from ' + DATA.calibration.peer_count + ' live peers · LOO Within-3x: ' + DATA.calibration.loo_cv.within_3x_pct + '%</span></div></div></section>';
 
     var toolbar = '<div class="toolbar">' +
       '<div class="field"><label for="f-q">Search</label><input id="f-q" type="search" placeholder="Name, slug, category, chain..." value="' + esc(state.q) + '"></div>' +
@@ -346,52 +349,48 @@
 
     var banner = '';
     if (state.scope === 'early') {
-      banner = '<div class="cohort-banner"><div><b>Early Discovery Cohort (&lt;$50M TVL):</b> ' + filtered.length + ' clean pre-token protocols below the $50M watchlist floor (sorted by ' + esc(state.sort === 'growth' ? '7d TVL momentum' : state.sort) + '). Bridges, LSTs, CEXs &amp; tokened siblings excluded.</div><span>Click any row for costed farm plan</span></div>';
+      banner = '<div class="cohort-banner"><div><b>Early Discovery (&lt;$50M TVL):</b> ' + filtered.length + ' clean pre-token protocols sorted by ' + esc(state.sort === 'growth' ? '7d TVL flow' : state.sort) + '. Bridges, LSTs, CEXs &amp; siblings excluded.</div><span>Click any row for peer comps &amp; farm plan</span></div>';
     } else if (state.scope === 'momentum') {
-      banner = '<div class="cohort-banner"><div><b>Momentum Breakout Filter (&gt;+10% 7d TVL):</b> ' + filtered.length + ' pre-token protocols experiencing rapid capital inflows.</div><span>Smooth tanh cap avoids outlier distortion</span></div>';
+      banner = '<div class="cohort-banner"><div><b>Momentum Breakout (&gt;+10% 7d TVL):</b> ' + filtered.length + ' surging pre-token protocols.</div><span>Smooth tanh cap prevents outlier spikes</span></div>';
     }
 
-    function thSort(key, label, alignRight) {
+    function thSort(key, label, right) {
       var arrow = state.sort === key ? (state.dir < 0 ? ' &#9662;' : ' &#9652;') : '';
-      return '<th class="' + (alignRight ? 'right' : '') + '"><button type="button" class="' + (state.sort === key ? 'active' : '') + '" data-sort="' + key + '">' + label + arrow + '</button></th>';
+      return '<th class="' + (right ? 'right' : '') + '"><button type="button" class="' + (state.sort === key ? 'active' : '') + '" data-sort="' + key + '">' + label + arrow + '</button></th>';
     }
 
+    function tdR(v, c) { return '<td class="num right' + (c ? ' ' + c : '') + '">' + v + '</td>'; }
     var bodyHtml = '';
     if (filtered.length === 0) {
-      bodyHtml = '<div class="empty-state"><h3>No clean pre-token protocol matches these filters</h3><p style="color:#6B7280">Reset search, category, or chain to restore all ' + DATA.rows.length + ' ranked protocols.</p><button type="button" class="reset-btn" id="reset-filters">Reset all filters</button></div>';
+      bodyHtml = '<div class="empty-state"><h3>No clean pre-token protocol matches these filters</h3><button type="button" class="reset-btn" id="reset-filters">Reset filters</button></div>';
     } else {
       var rowsHtml = filtered.map(function (r) {
         var gCls = r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg';
-        var chainList = (r.chains || []).slice(0, 3).join(', ') + ((r.chains && r.chains.length > 3) ? ' +' + (r.chains.length - 3) : '');
+        var ch = (r.chains || []).slice(0, 2).join(', ') + ((r.chains && r.chains.length > 2) ? ' +' + (r.chains.length - 2) : '');
+        var fs = r.farm_summary;
         return '<tr data-slug="' + esc(r.slug) + '" class="' + (state.selected === r.slug ? 'selected' : '') + '" tabindex="0">' +
           '<td class="num"><b>#' + r.rank + '</b></td>' +
-          '<td><div class="proto-cell"><div class="proto-top"><span class="proto-name">' + esc(r.name) + '</span>' + tierBadge(r.tier) + '</div><span class="proto-sub">' + esc(r.category || 'Other') + ' · ' + esc(chainList || 'Multi-chain') + '</span></div></td>' +
-          '<td class="num right">' + fmtUsd(r.tvl_usd) + '</td>' +
-          '<td class="num right ' + gCls + '">' + fmtPct(r.change_7d) + '</td>' +
-          '<td class="num right"><b>' + fmtUsd(r.implied_value_usd) + '</b><span class="range-sub">' + fmtUsd(r.bear_value_usd) + ' – ' + fmtUsd(r.bull_value_usd) + '</span></td>' +
-          '<td class="num right">' + fmtUsd(r.airdrop_pool_usd) + '<span class="range-sub">' + Math.round(r.model.airdrop_pct * 100) + '% pool</span></td>' +
-          '<td class="num right pos">$' + r.yield_per_10k_usd + '</td>' +
+          '<td><div class="proto-cell"><div class="proto-top"><span class="proto-name">' + esc(r.name) + '</span>' + tierBadge(r.tier) + '</div><span class="proto-sub">' + esc(r.category || 'Other') + ' · ' + esc(ch || 'Multi-chain') + '</span></div></td>' +
+          tdR(fmtUsd(r.tvl_usd)) + tdR(fmtPct(r.change_7d), gCls) +
+          tdR('<b>' + fmtUsd(r.implied_value_usd) + '</b><span class="range-sub">' + fmtUsd(r.bear_value_usd) + '–' + fmtUsd(r.bull_value_usd) + '</span>') +
+          tdR(fmtUsd(r.airdrop_pool_usd) + '<span class="range-sub">' + Math.round(r.model.airdrop_pct * 100) + '% pool</span>') +
+          tdR('$' + r.yield_per_10k_usd, 'pos') +
+          '<td class="farm-cell"><b>' + esc(fs.action_label) + '</b> · ' + fmtUsd(fs.capital_usd) + '<span class="range-sub">' + esc(fs.exec_chain) + ' · ~$' + fs.gas_30d_usd.toFixed(2) + ' · ' + fs.time_30d_min + 'm/mo</span></td>' +
           '<td><div class="score-pill"><div class="score-bar"><i style="width:' + r.early_score + '%"></i></div><span>' + r.early_score + '</span></div></td>' +
-          '<td class="num">' + fmtAge(r.age_days) + '</td>' +
-          '<td>' + convBadge(r.conviction) + '</td></tr>';
+          '<td class="num">' + fmtAge(r.age_days) + '</td><td>' + convBadge(r.conviction) + '</td></tr>';
       }).join('');
 
       bodyHtml = '<div class="table-wrap"><table><thead><tr>' +
-        thSort('implied', 'Rank', false) +
-        '<th>Protocol &amp; Deployment</th>' +
-        thSort('tvl', 'TVL', true) +
-        thSort('growth', '7d Flow', true) +
-        thSort('implied', 'Base FDV (Bear–Bull)', true) +
-        thSort('airdrop', 'Est. Pool', true) +
-        thSort('yield10k', 'Yield / $10k', true) +
-        thSort('early_score', 'Early Score', false) +
-        thSort('age', 'Age', false) +
-        '<th>Conviction</th>' +
+        thSort('implied', 'Rank', 0) + '<th>Protocol &amp; Chains</th>' +
+        thSort('tvl', 'TVL', 1) + thSort('growth', '7d Flow', 1) +
+        thSort('implied', 'Base FDV (Bear–Bull)', 1) + thSort('airdrop', 'Est. Pool', 1) +
+        thSort('yield10k', 'Yield/$10k', 1) + '<th>Farm Action / 30d Cost</th>' +
+        thSort('early_score', 'Early', 0) + thSort('age', 'Age', 0) + '<th>Conviction</th>' +
         '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
     }
 
-    var table = '<section class="table-panel"><div class="table-caption"><span>Status: Every ranked protocol records no token in DefiLlama (not proof none exists). Click any row for waterfall, ROI calculator &amp; farm plan.</span><span>Sorted by ' + esc(state.sort) + '</span></div>' + bodyHtml + '</section>';
-    return renderKpis(filtered) + charts + toolbar + banner + table;
+    return renderKpis(filtered) + charts + toolbar + banner +
+      '<section class="table-panel"><div class="table-caption"><span>Status: Every row records no token in DefiLlama (not proof none exists). Select a row for peer comps &amp; 5-step playbook.</span><span>Sorted by ' + esc(state.sort) + '</span></div>' + bodyHtml + '</section>';
   }
 
   function renderLiveView() {
@@ -404,65 +403,64 @@
         '<td class="num right">' + (p.mcap_tvl_ratio !== null ? p.mcap_tvl_ratio.toFixed(3) + 'x' : 'n/a') + '</td>' +
         '<td class="num right ' + gCls + '">' + fmtPct(p.change_7d) + '</td></tr>';
     }).join('');
-    return '<section class="table-panel" style="margin-top:12px"><div class="table-caption"><span><b>Live-Token Benchmarks (Strictly Separated):</b> Top ' + DATA.live_peers.length + ' of ' + DATA.audit.excluded_live_token + ' token-bearing protocols used to calibrate category MCap/TVL multiples.</span><span>Market fact, never ranked on pre-token board</span></div>' +
-      '<div class="table-wrap"><table><thead><tr><th>#</th><th>Protocol</th><th class="right">TVL</th><th class="right">Market Cap</th><th class="right">MCap / TVL</th><th class="right">7d Flow</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
+    return '<section class="table-panel" style="margin-top:10px"><div class="table-caption"><span><b>Live-Token Benchmarks (Separated):</b> Top ' + DATA.live_peers.length + ' of ' + DATA.audit.excluded_live_token + ' tokened peers used to fit Huber-Ridge.</span><span>Market fact, never ranked</span></div>' +
+      '<div class="table-wrap"><table><thead><tr><th>#</th><th>Protocol</th><th class="right">TVL</th><th class="right">MCap</th><th class="right">MCap/TVL</th><th class="right">7d Flow</th></tr></thead><tbody>' + rows + '</tbody></table></div></section>';
   }
 
-  function renderModelView() {
-    var c = DATA.calibration;
-    var a = DATA.audit;
-    var catRows = c.categories.slice(0, 18).map(function (cat) {
+  function renderModelAuditView() {
+    var c = DATA.calibration, a = DATA.audit;
+    var catRows = c.categories.slice(0, 14).map(function (cat) {
       var raw = cat.raw_median_mult !== null ? cat.raw_median_mult.toFixed(3) + 'x' : 'prior';
-      var iqr = cat.q25_mult !== null && cat.q75_mult !== null ? cat.q25_mult.toFixed(2) + 'x – ' + cat.q75_mult.toFixed(2) + 'x' : 'global prior';
-      return '<tr><td><b>' + esc(cat.category) + '</b></td><td class="num right">' + cat.peer_count + '</td><td class="num right">' + raw + '</td><td class="num right">' + iqr + '</td><td class="num right pos">' + cat.eb_mult.toFixed(3) + 'x</td><td class="num right">' + cat.pre_token_count + '</td></tr>';
+      var iqr = cat.q25_mult !== null && cat.q75_mult !== null ? cat.q25_mult.toFixed(2) + 'x–' + cat.q75_mult.toFixed(2) + 'x' : 'global';
+      return '<tr><td><b>' + esc(cat.category) + '</b></td>' + tdR(cat.peer_count) + tdR(raw) + tdR(iqr) + tdR(cat.eb_mult.toFixed(3) + 'x', 'pos') + tdR(cat.pre_token_count) + '</tr>';
     }).join('');
-
-    var exclRows = DATA.excluded_samples.slice(0, 15).map(function (e) {
-      return '<tr><td><b>' + esc(e.name) + '</b><span class="proto-sub"> (' + esc(e.slug) + ')</span></td><td>' + esc(e.category || 'Other') + '</td><td class="num right">' + fmtUsd(e.tvl_usd) + '</td><td><span class="badge b-spec">' + esc(e.reason) + '</span></td></tr>';
+    var exclRows = DATA.excluded_samples.slice(0, 6).map(function (e) {
+      return '<tr><td><b>' + esc(e.name) + '</b><span class="proto-sub"> (' + esc(e.slug) + ')</span></td><td>' + esc(e.category || 'Other') + '</td>' + tdR(fmtUsd(e.tvl_usd)) + '<td><span class="badge b-spec">' + esc(e.reason) + '</span></td></tr>';
     }).join('');
-
-    function barRow(label, count, color) {
-      var pct = Math.round((count / a.total_protocols) * 100);
-      return '<div class="audit-bar-row"><span>' + label + '</span><div class="audit-track"><div class="audit-fill" style="width:' + Math.max(2, pct) + '%;background:' + color + '"></div></div><b class="num right">' + count + '</b></div>';
+    function barRow(lbl, cnt, col) {
+      return '<div class="audit-bar-row"><span>' + lbl + '</span><div class="audit-track"><div class="audit-fill" style="width:' + Math.max(2, Math.round((cnt / a.total_protocols) * 100)) + '%;background:' + col + '"></div></div><b class="num right">' + cnt + '</b></div>';
     }
-
+    function scBox(t, m, cls) {
+      return '<div class="sc-box"><span>' + t + ' (' + m.peer_count + ')</span><b class="' + (cls || '') + '">R2 ' + m.r2.toFixed(3) + '</b><span class="range-sub">MedAPE ' + m.med_ape_pct + '% · 2x ' + m.within_2x_pct + '%</span></div>';
+    }
     return '<section class="audit-grid">' +
-      '<div class="card"><div class="card-head"><h2>Empirical Valuation Formula</h2><span>' + esc(DATA.model_version) + '</span></div>' +
-      '<div class="formula-block">Implied_FDV = TVL * Peer_EB_Mult * Scale_Elasticity * Momentum * Maturity * Breadth<br><br>' +
-      '• Peer_EB_Mult = exp((n * ln(Med_cat) + ' + c.shrink_k + ' * ln(' + c.global_median_mult.toFixed(3) + ')) / (n + ' + c.shrink_k + ')), clamped [0.09, 0.85]<br>' +
-      '• Scale_Elasticity = clamp((TVL / $50M)^(' + c.scale_beta.toFixed(4) + ' - 1), 0.45, 1.45)  [OLS trimmed fit: ' + c.scale_beta_raw.toFixed(4) + ']<br>' +
-      '• Momentum = 1 + ' + c.momentum_cap_weight + ' * tanh(change_7d / ' + c.momentum_scale_pct + ')  [smoothly bounded 0.65x..1.35x]<br>' +
-      '• Maturity = ' + c.maturity_floor + ' + ' + c.maturity_range + ' * min(age_days, ' + c.maturity_days + ') / ' + c.maturity_days + '  (unlisted=' + c.unknown_age_days + 'd)<br>' +
-      '• Breadth = 1 + ' + c.breadth_max_bonus + ' * min(log2(chains) / 3, 1)  |  Bear/Bull = Base * exp(-/+ half_spread)</div></div>' +
-      '<div class="card"><div class="card-head"><h2>758-Protocol Universe Reconciliation</h2><span>Zero-leakage audit</span></div>' +
+      '<div class="card"><div class="card-head"><h2>Multivariate Huber-Ridge Model &amp; Live Backtest</h2><span>' + c.peer_count + ' tokened peers</span></div>' +
+      '<div class="formula-block">ln(MCap) = ' + c.intercept.toFixed(3) + ' + ' + c.beta_tvl.toFixed(3) + '*ln(TVL/$50M) + ' + c.beta_growth.toFixed(3) + '*tanh(7d/50) + ' + c.beta_age.toFixed(3) + '*ln(1+ageY) + ' + c.beta_chains.toFixed(3) + '*ln(chains) + Cat_EB<br>' +
+      'Raw Huber fit: b_tvl=' + c.beta_tvl_raw.toFixed(3) + ', b_growth=' + c.beta_growth_raw.toFixed(3) + ', b_age=' + c.beta_age_raw.toFixed(3) + ', b_chains=' + c.beta_chains_raw.toFixed(3) + ' (sign-bounded)</div>' +
+      '<div class="scorecard-grid">' + scBox('In-Sample', c.in_sample, 'pos') + scBox('Live LOO-CV', c.loo_cv) + scBox('Starter 0.25*TVL', c.baseline_starter, 'neg') + '</div></div>' +
+      '<div class="card"><div class="card-head"><h2>Predicted vs Actual MCap (' + c.peer_count + ' Live Peers)</h2><span>Log-scale calibration</span></div>' + renderPeerScatter(c) + '</div></section>' +
+      '<section class="audit-grid">' +
+      '<div class="table-panel" style="margin-top:0"><div class="table-caption"><span><b>Category EB Calibration</b> (k=' + c.shrink_k + ')</span><span>Top 14</span></div>' +
+      '<div class="table-wrap"><table><thead><tr><th>Category</th><th class="right">Peers</th><th class="right">Raw Med</th><th class="right">IQR</th><th class="right">EB Mult</th><th class="right">Board</th></tr></thead><tbody>' + catRows + '</tbody></table></div></div>' +
+      '<div class="card" style="padding:9px 12px"><div class="card-head"><h2>758-Protocol Zero-Leakage Reconciliation</h2><span>' + a.board_count + ' clean / ' + a.excluded_total + ' excluded</span></div>' +
       '<div class="audit-bars">' +
       barRow('Watchlist (&gt;=$50M clean)', a.watchlist_count, '#0F766E') +
       barRow('Clean Sub-Protocols (&gt;=$50M)', a.sub_protocol_large_count, '#1D4ED8') +
       barRow('Clean Early Gems (&lt;$50M)', a.early_pre_token_count, '#D97706') +
       barRow('Excluded: Live Token Recorded', a.excluded_live_token, '#6B7280') +
       barRow('Excluded: Bridge / LST / Restaked', a.excluded_bridge_or_lst, '#9CA3AF') +
-      barRow('Excluded: CEX', a.excluded_cex, '#9CA3AF') +
-      barRow('Excluded: Versioned / Wrap / Sibling', a.excluded_versioned + a.excluded_wrapped_staked_exch + a.excluded_tokened_sibling, '#DC2626') +
-      '</div></div></section>' +
-      '<section class="audit-grid">' +
-      '<div class="table-panel" style="margin-top:0"><div class="table-caption"><span><b>Category Empirical-Bayes Calibration</b> (from ' + c.peer_count + ' tokened peers)</span><span>Top 18</span></div>' +
-      '<div class="table-wrap"><table><thead><tr><th>Category</th><th class="right">Peers</th><th class="right">Raw Med</th><th class="right">IQR Q25-Q75</th><th class="right">EB Mult</th><th class="right">On Board</th></tr></thead><tbody>' + catRows + '</tbody></table></div></div>' +
-      '<div class="table-panel" style="margin-top:0"><div class="table-caption"><span><b>Excluded No-Token Audit Sample</b> (kept off board)</span><span>Highest TVL</span></div>' +
-      '<div class="table-wrap"><table><thead><tr><th>Protocol</th><th>Category</th><th class="right">TVL</th><th>Exclusion Reason</th></tr></thead><tbody>' + exclRows + '</tbody></table></div></div>' +
+      barRow('Excluded: CEX / Version / Wrap / Sib', a.excluded_cex + a.excluded_versioned + a.excluded_wrapped_staked_exch + a.excluded_tokened_sibling, '#DC2626') +
+      '</div><div class="table-wrap" style="margin-top:7px"><table><thead><tr><th>Excluded Sample</th><th>Category</th><th class="right">TVL</th><th>Reason</th></tr></thead><tbody>' + exclRows + '</tbody></table></div></div>' +
       '</section>';
   }
 
-  function renderDrawer() {
+  function renderDetailDrawer() {
     if (!state.selected) return '<div class="backdrop" id="backdrop" hidden></div>';
     var row = null;
     for (var i = 0; i < DATA.rows.length; i++) if (DATA.rows[i].slug === state.selected) { row = DATA.rows[i]; break; }
     if (!row) return '<div class="backdrop" id="backdrop" hidden></div>';
 
-    var capBand = capitalBandFor(row.tvl_usd);
-    var deposit = state.roiCap !== null ? state.roiCap : capBand.capital;
+    var fs = row.farm_summary;
+    var deposit = state.roiCap !== null ? state.roiCap : fs.capital_usd;
     var roi = computeRoiProjection(row, deposit);
     var recomputed = recomputeImpliedValue(row, DATA.calibration);
-    var steps = buildFarmSteps(row);
+    var steps = buildCategoryFarmPlan(row);
+    var peerNoun = row.model.peer_count === 1 ? '1 peer' : row.model.peer_count + ' peers';
+
+    var compsHtml = (row.peer_comps || []).map(function (pc) {
+      var tag = pc.same_category ? '' : ' <span class="range-sub" style="display:inline">[DeFi]</span>';
+      return '<tr><td><b>' + esc(pc.name) + '</b> <span class="badge b-spec">' + esc(pc.symbol || 'TKN') + '</span>' + tag + '</td><td class="num right">' + fmtUsd(pc.tvl_usd) + '</td><td class="num right">' + fmtUsd(pc.mcap_usd) + '</td><td class="num right pos">' + pc.mcap_tvl_ratio.toFixed(2) + 'x</td></tr>';
+    }).join('');
 
     var stepsHtml = steps.map(function (txt, idx) {
       var key = row.slug + ':' + idx;
@@ -473,44 +471,48 @@
       return '<li class="farm-item"><input type="checkbox" data-step="' + esc(key) + '"' + checked + '><div><span>' + esc(mainTxt) + '</span><span class="farm-meta">' + esc(metaTxt) + '</span></div></li>';
     }).join('');
 
+    function wfRow(lbl, val) { return '<div class="wf-row"><span>' + lbl + '</span><b>' + val + '</b></div>'; }
     return '<div class="backdrop" id="backdrop"><aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="d-title">' +
-      '<div class="drawer-head"><div><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="brand-sub">RANK #' + row.rank + ' OF ' + DATA.audit.board_count + '</span>' + tierBadge(row.tier) + convBadge(row.conviction) + '</div>' +
-      '<h2 id="d-title">' + esc(row.name) + '</h2><p class="proto-sub">' + esc(row.category || 'Uncategorized') + ' · ' + esc((row.chains || []).join(', ')) + ' · Records no token in DefiLlama</p></div>' +
+      '<div class="drawer-head"><div><div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap"><span class="brand-sub">RANK #' + row.rank + ' OF ' + DATA.audit.board_count + '</span>' + tierBadge(row.tier) + convBadge(row.conviction) + '</div>' +
+      '<h2 id="d-title">' + esc(row.name) + '</h2><p class="proto-sub">' + esc(row.category || 'Uncategorized') + ' · ' + esc((row.chains || []).slice(0, 6).join(', ')) + ' · Records no token in DefiLlama</p></div>' +
       '<button type="button" class="close-btn" id="close-drawer">Close (Esc)</button></div>' +
 
       '<div class="band-grid">' +
       '<div class="band-box"><span>Bear FDV (IQR)</span><b>' + fmtUsd(row.bear_value_usd) + '</b></div>' +
-      '<div class="band-box base"><span>Base Implied FDV</span><b style="color:#0F766E">' + fmtUsd(row.implied_value_usd) + '</b></div>' +
-      '<div class="band-box"><span>Bull FDV (IQR)</span><b>' + fmtUsd(row.bull_value_usd) + '</b></div>' +
-      '</div>' +
+      '<div class="band-box base"><span>Base Implied FDV</span><b class="pos">' + fmtUsd(row.implied_value_usd) + '</b></div>' +
+      '<div class="band-box"><span>Bull FDV (IQR)</span><b>' + fmtUsd(row.bull_value_usd) + '</b></div></div>' +
 
-      '<section class="drawer-sec"><h3>Empirical Valuation Waterfall</h3><div class="waterfall">' +
-      '<div class="wf-row"><span>Reported TVL (' + fmtAge(row.age_days) + ' without token)</span><b>' + fmtUsd(row.tvl_usd) + '</b></div>' +
-      '<div class="wf-row"><span>Category EB Peer Multiple (' + row.model.peer_count + ' peers)</span><b>' + row.model.peer_mult.toFixed(4) + 'x</b></div>' +
-      '<div class="wf-row"><span>Sub-Linear Scale Elasticity (beta=' + DATA.calibration.scale_beta.toFixed(2) + ')</span><b>' + row.model.scale_mult.toFixed(4) + 'x</b></div>' +
-      '<div class="wf-row"><span>7d Momentum (' + fmtPct(row.change_7d) + ', bounded tanh)</span><b>' + row.model.momentum_mult.toFixed(4) + 'x</b></div>' +
-      '<div class="wf-row"><span>Pre-Token Seasoning &amp; Multi-Chain (' + row.chains.length + ' chains)</span><b>' + row.model.maturity_mult.toFixed(3) + 'x * ' + row.model.breadth_mult.toFixed(3) + 'x</b></div>' +
-      '</div><div class="parity-note">Client recomputeImpliedValue(): ' + fmtUsd(recomputed) + (recomputed === row.implied_value_usd ? ' (exact parity with board.json)' : ' (mismatch)') + '</div></section>' +
+      '<div class="budget-strip">' +
+      '<div><span>30d Rec. Capital</span><b>' + esc(fs.capital_range) + '</b></div>' +
+      '<div><span>30d Est. Gas</span><b>~$' + fs.gas_30d_usd.toFixed(2) + ' (' + esc(fs.exec_chain) + ')</b></div>' +
+      '<div><span>30d Time Effort</span><b>' + fs.time_30d_min + ' min/mo</b></div>' +
+      '<div><span>Est. Net Base ROI</span><b class="pos">' + fmtUsd(roi.netBase) + ' (' + Math.round((roi.netBase / Math.max(1, deposit)) * 100) + '%)</b></div></div>' +
 
-      '<section class="drawer-sec"><h3>Personal Capital ROI Estimator</h3><div class="roi-box">' +
-      '<div class="roi-controls"><label for="roi-input" style="font-size:12px;color:#4B5563">Simulated Deposit (USD on <b>' + esc(roi.primaryChain) + '</b>, rec. ' + esc(capBand.rangeLabel) + ')</label>' +
+      '<div class="drawer-cols">' +
+      '<div class="drawer-sec" style="margin-top:0"><h3>Multivariate Ridge Waterfall</h3><div class="waterfall">' +
+      wfRow('$50M Pivot Base', fmtUsd(row.model.base_pivot_usd)) +
+      wfRow('TVL Scale (' + fmtUsd(row.tvl_usd) + ', b=' + DATA.calibration.beta_tvl.toFixed(2) + ')', row.model.scale_mult.toFixed(3) + 'x') +
+      wfRow('7d Momentum (' + fmtPct(row.change_7d) + ')', row.model.growth_mult.toFixed(3) + 'x') +
+      wfRow('Age &amp; Chains (' + fmtAge(row.age_days) + ', ' + row.chains.length + 'ch)', row.model.age_mult.toFixed(2) + 'x * ' + row.model.chains_mult.toFixed(2) + 'x') +
+      wfRow('Category EB (' + peerNoun + ')', row.model.cat_eb_mult.toFixed(3) + 'x') +
+      '</div><div class="parity-note">recomputeImpliedValue(): ' + fmtUsd(recomputed) + (recomputed === row.implied_value_usd ? ' (exact parity)' : ' (mismatch)') + '</div></div>' +
+
+      '<div class="drawer-sec" style="margin-top:0"><h3>Named Tokened Peer Comps</h3>' +
+      '<table class="comps-table"><thead><tr><th>Peer</th><th class="right">TVL</th><th class="right">MCap</th><th class="right">Ratio</th></tr></thead><tbody>' + compsHtml + '</tbody></table></div></div>' +
+
+      '<div class="roi-box"><div class="roi-controls"><label for="roi-input">Simulate Capital on <b>' + esc(roi.execChain) + '</b> (Pool ' + Math.round(row.model.airdrop_pct * 100) + '% · $' + row.yield_per_10k_usd + '/$10k):</label>' +
       '<input id="roi-input" type="number" min="50" max="500000" step="50" value="' + deposit + '"></div>' +
-      '<div class="roi-metrics">' +
-      '<div><span>Bear Est.</span><b>' + fmtUsd(roi.bearPayout) + '</b></div>' +
-      '<div><span>Base Est.</span><b class="pos">' + fmtUsd(roi.basePayout) + '</b></div>' +
-      '<div><span>Bull Est.</span><b>' + fmtUsd(roi.bullPayout) + '</b></div>' +
-      '<div><span>Gas (' + roi.holdDays + 'd)</span><b>~$' + roi.estGas.toFixed(2) + '</b></div>' +
-      '</div></div></section>' +
+      '<div class="roi-metrics"><div><span>Bear Airdrop</span><b>' + fmtUsd(roi.bearPayout) + '</b></div><div><span>Base Airdrop</span><b class="pos">' + fmtUsd(roi.basePayout) + '</b></div><div><span>Bull Airdrop</span><b>' + fmtUsd(roi.bullPayout) + '</b></div><div><span>Hold / Gas</span><b>' + roi.holdDays + 'd · ~$' + roi.gas30d.toFixed(2) + '</b></div></div></div>' +
 
-      '<section class="drawer-sec"><h3>Costed &amp; Timed Farm Plan (6 Steps)</h3>' +
+      '<section class="drawer-sec"><h3>Category-Authentic Farm Playbook (5 Steps)</h3>' +
       '<ol class="farm-list">' + stepsHtml + '</ol></section>' +
       '</aside></div>';
   }
 
   function render() {
-    var mainContent = state.view === 'model' ? renderModelView() : state.view === 'live' ? renderLiveView() : renderBoardView();
-    var footer = '<footer class="foot-note"><span>Source: ' + esc(DATA.source) + '</span><span>Implied values and farm yields are quantitative peer estimates, not financial advice or token guarantees.</span></footer>';
-    root.innerHTML = '<div class="shell">' + renderHeader() + mainContent + footer + '</div>' + renderDrawer();
+    var main = state.view === 'model' ? renderModelAuditView() : state.view === 'live' ? renderLiveView() : renderBoardView();
+    var footer = '<footer class="foot-note"><span>Source: ' + esc(DATA.source) + '</span><span>Empirical peer estimates from frozen snapshot; not financial advice or token guarantees.</span></footer>';
+    root.innerHTML = '<div class="shell">' + renderHeader() + main + footer + '</div>' + renderDetailDrawer();
     root.setAttribute('aria-busy', 'false');
     bindEvents();
   }
@@ -526,10 +528,7 @@
       });
     });
     root.querySelectorAll('[data-scope]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        state.scope = btn.getAttribute('data-scope');
-        render();
-      });
+      btn.addEventListener('click', function () { state.scope = btn.getAttribute('data-scope'); render(); });
     });
     root.querySelectorAll('[data-sort]').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -545,49 +544,38 @@
         var pos = qEl.selectionStart;
         state.q = qEl.value;
         render();
-        var nextQ = document.getElementById('f-q');
-        if (nextQ) { nextQ.focus(); if (pos !== null) nextQ.setSelectionRange(pos, pos); }
+        var nxt = document.getElementById('f-q');
+        if (nxt) { nxt.focus(); if (pos !== null) nxt.setSelectionRange(pos, pos); }
       });
     }
     var catEl = document.getElementById('f-cat');
     if (catEl) catEl.addEventListener('change', function () { state.category = catEl.value; render(); });
     var chEl = document.getElementById('f-chain');
     if (chEl) chEl.addEventListener('change', function () { state.chain = chEl.value; render(); });
-    var resetBtn = document.getElementById('reset-filters');
-    if (resetBtn) resetBtn.addEventListener('click', function () { state.q = ''; state.category = 'all'; state.chain = 'all'; state.scope = 'all'; render(); });
+    var rst = document.getElementById('reset-filters');
+    if (rst) rst.addEventListener('click', function () { state.q = ''; state.category = 'all'; state.chain = 'all'; state.scope = 'all'; render(); });
 
     root.querySelectorAll('tbody tr[data-slug]').forEach(function (tr) {
       tr.addEventListener('click', function () { state.selected = tr.getAttribute('data-slug'); state.roiCap = null; render(); });
       tr.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); state.selected = tr.getAttribute('data-slug'); state.roiCap = null; render(); } });
     });
-
-    var closeBtn = document.getElementById('close-drawer');
-    if (closeBtn) closeBtn.addEventListener('click', function () { state.selected = null; render(); });
-    var backdrop = document.getElementById('backdrop');
-    if (backdrop) backdrop.addEventListener('click', function (e) { if (e.target === backdrop) { state.selected = null; render(); } });
-
-    var roiInput = document.getElementById('roi-input');
-    if (roiInput) {
-      roiInput.addEventListener('input', function () {
-        var val = Number(roiInput.value);
-        if (isFinite(val) && val > 0) {
-          state.roiCap = val;
-          render();
-          var nxt = document.getElementById('roi-input');
-          if (nxt) nxt.focus();
-        }
+    var cls = document.getElementById('close-drawer');
+    if (cls) cls.addEventListener('click', function () { state.selected = null; render(); });
+    var bkd = document.getElementById('backdrop');
+    if (bkd) bkd.addEventListener('click', function (e) { if (e.target === bkd) { state.selected = null; render(); } });
+    var roiIn = document.getElementById('roi-input');
+    if (roiIn) {
+      roiIn.addEventListener('input', function () {
+        var val = Number(roiIn.value);
+        if (isFinite(val) && val > 0) { state.roiCap = val; render(); var n = document.getElementById('roi-input'); if (n) n.focus(); }
       });
     }
     root.querySelectorAll('[data-step]').forEach(function (cb) {
-      cb.addEventListener('change', function () {
-        state.checkedSteps[cb.getAttribute('data-step')] = cb.checked;
-      });
+      cb.addEventListener('change', function () { state.checkedSteps[cb.getAttribute('data-step')] = cb.checked; });
     });
   }
 
-  window.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && state.selected) { state.selected = null; render(); }
-  });
+  window.addEventListener('keydown', function (e) { if (e.key === 'Escape' && state.selected) { state.selected = null; render(); } });
 
   parseRouteParams();
   render();
